@@ -1,0 +1,7 @@
+knowledge.json
+rag_context.md
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+.aider*

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time IoT Monitoring Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+      line-height: 1.5;
+    }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between;
+      align-items: center; gap: 16px; margin-bottom: 24px;
+      padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; font-weight: 700; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; }
+    .status-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border);
+      font-size: 0.85rem; font-weight: 600;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+    .dot.connected { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.connecting { background: var(--warn); }
+    .dot.disconnected { background: var(--err); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px; margin-bottom: 24px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .card-head { display: flex; justify-content: space-between; align-items: baseline; }
+    .card-title { font-weight: 600; font-size: 1rem; }
+    .topic-tag { font-family: monospace; font-size: 0.78rem; color: var(--accent); }
+    .primary-val { font-size: 2rem; font-weight: 700; letter-spacing: -0.02em; }
+    .waiting { color: var(--muted); font-size: 1rem; font-weight: 500; }
+    .fields {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      font-size: 0.82rem; background: #0f172a; padding: 10px; border-radius: 8px;
+    }
+    .field-k { color: var(--muted); }
+    .field-v { text-align: right; font-family: monospace; }
+    .meta {
+      display: flex; justify-content: space-between;
+      font-size: 0.78rem; color: var(--muted);
+    }
+    canvas.spark { width: 100%; height: 48px; display: block; }
+    .panel {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px;
+    }
+    .panel h2 { font-size: 1.05rem; margin-bottom: 12px; }
+    .events {
+      max-height: 240px; overflow-y: auto; font-family: monospace; font-size: 0.8rem;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .ev-row {
+      display: flex; gap: 10px; padding: 6px 8px;
+      background: #0f172a; border-radius: 6px;
+    }
+    .ev-ok { border-left: 3px solid var(--ok); }
+    .ev-warn { border-left: 3px solid var(--warn); }
+    .ev-error { border-left: 3px solid var(--err); }
+    .ev-ts { color: var(--muted); white-space: nowrap; }
+    .ev-topic { color: var(--accent); min-width: 145px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Real-Time IoT Monitoring Dashboard</h1>
+        <div class="subtitle">Arduino UNO R4 WiFi • MQTT Broker: <code>{{ mqtt_host }}:{{ mqtt_port }}</code></div>
+      </div>
+      <div class="status-bar">
+        <div class="badge">
+          <span id="conn-dot" class="dot disconnected"></span>
+          <span id="conn-text">MQTT: Disconnected</span>
+        </div>
+        <div class="badge" id="msg-count">Messages: 0</div>
+        <div class="badge" id="malformed-count">Malformed: 0</div>
+        <div class="badge" id="last-sync">Sync: --</div>
+      </div>
+    </header>
+
+    <div id="error-banner" style="display:none; margin-bottom:16px; padding:10px 14px; border-radius:8px; background:#450a0a; border:1px solid #991b1b; font-size:0.88rem;"></div>
+
+    <section class="grid" id="sensor-grid"></section>
+
+    <section class="panel">
+      <h2>Live MQTT Event Stream</h2>
+      <div class="events" id="event-log">
+        <div class="waiting">Waiting for incoming MQTT sensor events...</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const TOPIC_ORDER = [
+      "arduino/thermo",
+      "arduino/distance",
+      "arduino/knob",
+      "arduino/movement",
+      "arduino/buttons"
+    ];
+
+    function drawSparkline(canvas, history) {
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width = canvas.clientWidth || 240;
+      const h = canvas.height = 48;
+      ctx.clearRect(0, 0, w, h);
+
+      const vals = history.map(p => p.value).filter(v => typeof v === "number");
+      if (vals.length < 2) return;
+
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = max - min || 1;
+
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      vals.forEach((v, idx) => {
+        const x = (idx / (vals.length - 1)) * (w - 4) + 2;
+        const y = h - 4 - ((v - min) / span) * (h - 8);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function render(data) {
+      const conn = data.connection || {};
+      const status = conn.status || "disconnected";
+      const dot = document.getElementById("conn-dot");
+      dot.className = "dot " + status;
+      document.getElementById("conn-text").textContent =
+        "MQTT: " + status.charAt(0).toUpperCase() + status.slice(1);
+
+      document.getElementById("msg-count").textContent = "Messages: " + (data.stats?.total_messages ?? 0);
+      document.getElementById("malformed-count").textContent = "Malformed: " + (data.stats?.malformed_messages ?? 0);
+      document.getElementById("last-sync").textContent = "Sync: " + new Date().toLocaleTimeString();
+
+      const banner = document.getElementById("error-banner");
+      if (conn.last_error) {
+        banner.style.display = "block";
+        banner.textContent = "Broker status note: " + conn.last_error;
+      } else {
+        banner.style.display = "none";
+      }
+
+      const grid = document.getElementById("sensor-grid");
+      grid.innerHTML = "";
+
+      TOPIC_ORDER.forEach(topic => {
+        const item = data.topics?.[topic] || { topic, title: topic, latest: null, history: [] };
+        const card = document.createElement("div");
+        card.className = "card";
+
+        let valueHtml = `<div class="waiting">Waiting for sensor data...</div>`;
+        let fieldsHtml = "";
+        if (item.latest !== null && item.latest !== undefined) {
+          const valText = item.primary_value !== null ? escapeHtml(item.primary_value) : "--";
+          const unitText = item.primary_unit ? " " + escapeHtml(item.primary_unit) : "";
+          valueHtml = `<div class="primary-val">${valText}<span style="font-size:1rem;color:var(--muted);">${unitText}</span></div>`;
+
+          const pairs = Object.entries(item.latest).map(([k, v]) =>
+            `<div class="field-k">${escapeHtml(k)}</div><div class="field-v">${escapeHtml(JSON.stringify(v))}</div>`
+          ).join("");
+          fieldsHtml = `<div class="fields">${pairs}</div>`;
+        }
+
+        card.innerHTML = `
+          <div class="card-head">
+            <div class="card-title">${escapeHtml(item.title)}</div>
+            <div class="topic-tag">${escapeHtml(topic)}</div>
+          </div>
+          ${valueHtml}
+          <canvas class="spark"></canvas>
+          ${fieldsHtml}
+          <div class="meta">
+            <span>Count: ${item.message_count ?? 0}</span>
+            <span>${item.updated_at ? escapeHtml(item.updated_at) : "No updates"}</span>
+          </div>
+        `;
+        grid.appendChild(card);
+        const canvas = card.querySelector("canvas.spark");
+        drawSparkline(canvas, item.history || []);
+      });
+
+      const logEl = document.getElementById("event-log");
+      const events = data.events || [];
+      if (events.length === 0) {
+        logEl.innerHTML = `<div class="waiting">Waiting for incoming MQTT sensor events...</div>`;
+      } else {
+        logEl.innerHTML = events.map(ev => `
+          <div class="ev-row ev-${escapeHtml(ev.level)}">
+            <span class="ev-ts">${escapeHtml(ev.ts)}</span>
+            <span class="ev-topic">${escapeHtml(ev.topic)}</span>
+            <span>${escapeHtml(ev.message)}</span>
+          </div>
+        `).join("");
+      }
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch("/api/sensors", { cache: "no-store" });
+        if (res.ok) {
+          const payload = await res.json();
+          render(payload);
+        }
+      } catch (err) {
+        console.error("Polling error:", err);
+      }
+    }
+
+    poll();
+    setInterval(poll, 1000);
+  </script>
+</body>
+</html>
