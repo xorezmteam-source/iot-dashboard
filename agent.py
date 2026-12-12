@@ -242,6 +242,8 @@ def generate_code(task):
         "--no-analytics",
         "--no-auto-commits",
         "--no-dirty-commits",
+        "--disable-playwright",
+        "--no-detect-urls",
         "--yes-always",
         "--read", str(CONTEXT),
         "--read", TEST_FILE,
