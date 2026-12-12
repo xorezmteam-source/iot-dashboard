@@ -23,7 +23,7 @@ pipeline {
         stage('Validate Python Syntax') {
             steps {
                 sh '''
-                    docker run --rm -v "$PWD:/workspace" -w /workspace python:3.12-slim \
+                    docker run --rm --volumes-from jenkins -w "$PWD" python:3.12-slim \
                         python -m py_compile app.py mqtt_client.py test_app.py agent.py inspect_mqtt.py
                 '''
             }
@@ -32,7 +32,7 @@ pipeline {
         stage('Automated Tests') {
             steps {
                 sh '''
-                    docker run --rm -v "$PWD:/workspace" -w /workspace python:3.12-slim \
+                    docker run --rm --volumes-from jenkins -w "$PWD" python:3.12-slim \
                         sh -c "pip install --no-cache-dir -q Flask paho-mqtt pytest && pytest -v"
                 '''
             }
